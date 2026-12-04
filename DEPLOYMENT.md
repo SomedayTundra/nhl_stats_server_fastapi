@@ -138,6 +138,12 @@ optional `triggered_by` note (`vercel-cron (...)` for the cron), host, OS user, 
 the actor and run URL. It also appends the same thing as one line to
 `app/scripts/update_mongo.log` on the machine that ran it (gitignored; useful for local runs, gone
 with the runner in Actions).
+Each run also refreshes the season's wildcard standings (`seasonInfo.wildcard`, served by
+`/api/wildcard/{season_id}`; see `app/lib/wildcard.py`): yesterday's while the season is on, the
+final day's once it's over, and nothing for a season that didn't use the format. Finished seasons
+are filled in once by `python -m app.scripts.backfill_wildcard` (11 seasons, one NHL API call each,
+safe to re-run); run it against Atlas once after this ships. The endpoint also fetches and stores
+a missing or out-of-date snapshot on its own, so the backfill only saves the first viewer a wait.
 When it sees a new team it downloads the logo SVG into `app/logos/`, along with the NHL's
 dark-background version of it (`..._dark.svg`, stored as `teamLogoDark`/`localLogoDark` on the
 team's `team_data` entry, with `localLogoDark: None` for the few historical crests that have no

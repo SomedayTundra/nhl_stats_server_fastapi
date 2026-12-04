@@ -22,7 +22,7 @@ import os
 import socket
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from dotenv import load_dotenv
@@ -37,18 +37,19 @@ from app.constants import mongo_db_constants as mongo
 from app.lib.chart_line_color import recolor_season
 from app.lib.farm_runs import prune_farm_runs
 from app.lib.team_logos import dark_logo_url, ensure_local_logo
+from app.lib.wildcard import refresh_wildcard
 
 ############################################
 # DEBUG FLAGS
 
 # if True, we nuke and rebuild the f"{MONGO_COLLECTION_TEAM_STANDINGS}" collection
-DEBUG_RESET_COLLECTION__TEAM_STANDINGS = False
+DEBUG_RESET_COLLECTION__TEAM_STANDINGS: bool = False
 
 # if True, we nuke and rebuild the 'team_data' collection
-DEBUG_RESET_COLLECTION__TEAM_DATA = False
+DEBUG_RESET_COLLECTION__TEAM_DATA: bool = False
 
 # if True, more verbose debug output is included
-DEBUG_VERBOSE = False
+DEBUG_VERBOSE: bool = False
 
 # if True, overwrite any existing team_standings data (useful for backfilling
 # old data when we've decided to add new field(s)
@@ -56,7 +57,7 @@ DEBUG_VERBOSE = False
 # TODO: THIS CURRENTLY ONLY APPLIES TO TEAM_STANDINGS, EITHER MAKE IT APPLY TO
 #       EVERYTHING, OR ADD DIFFERENT FLAGS TO DO THE SAME FOR OTHER COLLECTIONS
 #
-DEBUG_BACKFILL_ALWAYS_OVERWRITE_CACHED_TEAM_STANDINGS_DATA = False
+DEBUG_BACKFILL_ALWAYS_OVERWRITE_CACHED_TEAM_STANDINGS_DATA: bool = False
 
 ############################################
 
@@ -64,7 +65,7 @@ DEBUG_BACKFILL_ALWAYS_OVERWRITE_CACHED_TEAM_STANDINGS_DATA = False
 # no manual month-list maintenance needed); "all_since_1942" walks every season back to 1942-43.
 # NOTE: "all_since_1942" is a long-running, many-thousand-call operation against the live NHL API.
 # overridden entirely if a seasonId is passed on the command line (see parse_args/season_by_id).
-SEASONS_TO_PROCESS = "current_only"
+SEASONS_TO_PROCESS: Literal["current_only", "all_since_1942"] = "current_only"
 
 # the earliest seasonId we care about: the 1942-43 season, the start of the "Original Six" era
 EARLIEST_SEASON_ID = 19421943
@@ -229,17 +230,14 @@ def save_image_file(image_url, local_save_folder=LOCAL_IMAGE_FOLDER):
     # send a GET request to the image URL (follow_redirects mirrors requests' default behaviour)
     image_name = get_image_name_from_image_url(image_url)
     with httpx.stream("GET", image_url, follow_redirects=True) as response:
-        if response.status_code == 200:
-            success = False
-            local_image_path = os.path.join(local_save_folder, image_name)
-            with open(local_image_path, "wb+") as file:
-                for chunk in response.iter_bytes(1024):
-                    file.write(chunk)
-                print(f"Downloaded: {image_name}, saved to: {local_image_path}")
-                success = True
-
-            if not success:
-                print(f"Failed to download: {image_url}")
+        if response.status_code != 200:
+            print(f"Failed to download: {image_url} (HTTP {response.status_code})")
+            return
+        local_image_path = os.path.join(local_save_folder, image_name)
+        with open(local_image_path, "wb+") as file:
+            for chunk in response.iter_bytes(1024):
+                file.write(chunk)
+        print(f"Downloaded: {image_name}, saved to: {local_image_path}")
 
 
 def farm_standings_for_month(year, month, start_day_of_the_month, end_day_of_the_month):
@@ -473,6 +471,16 @@ try:
 
             # all done; how about a blank line?
             print()
+
+        # the season's wildcard standings, stored on its seasonInfo document. A no-op for a
+        # season that didn't use the format, and for one whose stored snapshot is already current
+        # (so a finished season costs nothing after its first run); an in-progress season gets
+        # yesterday's standings, matching the days farmed above
+        if season.get("wildcardInUse"):
+            wildcard = refresh_wildcard(database[mongo.COLLECTION_SEASON_INFO], nhl_client, season)
+            if wildcard is not None:
+                print(f"Wildcard standings for {season['id']} are as of {wildcard['date']}"
+                      f"{' (final)' if wildcard['final'] else ''}\n")
 except BaseException as e:
     # BaseException so a Ctrl+C'd run is logged too; the bare raise keeps the non-zero exit
     run_status = f"error: {type(e).__name__}: {e}"
