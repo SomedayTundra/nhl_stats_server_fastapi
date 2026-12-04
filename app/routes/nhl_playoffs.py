@@ -35,16 +35,23 @@ def _last_game_winner_team_id(season_id: int, series_letter: str) -> Optional[in
     winner_id: Optional[int] = None
     latest_game_number = -1
     for game in schedule.get("games", []):
-        away = game.get("awayTeam") or {}
-        home = game.get("homeTeam") or {}
-        away_score, home_score = away.get("score"), home.get("score")
-        if away_score is None or home_score is None or away_score == home_score:
+        away: dict[str, Any] = game.get("awayTeam") or {}
+        home: dict[str, Any] = game.get("homeTeam") or {}
+        away_score = away.get("score")
+        home_score = home.get("score")
+        if not isinstance(away_score, int) or not isinstance(home_score, int):
+            continue
+        if home_score > away_score:
+            game_winner_id = home.get("id")
+        elif away_score > home_score:
+            game_winner_id = away.get("id")
+        else:
             continue
 
         game_number = game.get("gameNumber") or 0
         if game_number > latest_game_number:
             latest_game_number = game_number
-            winner_id = home.get("id") if home_score > away_score else away.get("id")
+            winner_id = game_winner_id
 
     return winner_id
 
@@ -74,6 +81,20 @@ def _add_last_game_winners(playoff_data: dict[str, Any], season_id: int) -> None
             series["lastGameWinnerTeamId"] = winner_id
 
 
+def _postseason_has_started(series_list: list[dict[str, Any]]) -> bool:
+    # During the regular season the NHL API's bracket is a projection: round one as it would be
+    # if the playoffs started today, real teams in every series and every series 0-0. Nothing in
+    # the payload marks it as one, so a postseason counts as started once any series has a win
+    # (or a winner). The first day of real playoffs, before a game is final, looks the same and is
+    # treated as not started until that first game ends.
+    return any(
+        (series.get("topSeedWins") or 0) > 0
+        or (series.get("bottomSeedWins") or 0) > 0
+        or series.get("winningTeamId") is not None
+        for series in series_list
+    )
+
+
 def _season_id_for_playoff_year(year: int) -> int:
     # the NHL API's playoff-bracket endpoint is keyed on the single calendar year the Cup was
     # awarded (e.g. "2024"), while seasonInfo documents are keyed on the two-year seasonId
@@ -91,6 +112,9 @@ def _season_id_for_playoff_year(year: int) -> int:
 # Returns the full, unfiltered playoff-bracket payload the NHL API gives us for that year (every
 # series, every round, both teams, winner/loser) - see
 # https://api-web.nhle.com/v1/playoff-bracket/{year}.
+#
+# Until the postseason has started (see _postseason_has_started) the NHL API's bracket is only a
+# projection, so it's answered with an empty series list, as a year with no bracket at all is.
 #
 # The seasonInfo collection is always checked first; the NHL API is only consulted on a cache
 # miss, and the freshly fetched data is then written back to seasonInfo (keyed on the seasonId
@@ -122,6 +146,12 @@ async def get_playoffs(year: int) -> dict[str, Any]:
     if not series_list:
         logging.info(f"NHL API has no playoff series for {year} yet; returning it uncached")
         return playoff_data
+
+    # a projected bracket (the regular season still being played) is answered the same way as
+    # no bracket at all, so the client shows no bracket and greys out its Bracket button
+    if not _postseason_has_started(series_list):
+        logging.info(f"{year} playoffs haven't started; dropping the NHL API's projected bracket, uncached")
+        return {**playoff_data, "series": []}
 
     _add_last_game_winners(playoff_data, resolved_season_id)
 
