@@ -141,11 +141,17 @@ def _named(value: Optional[dict[str, Any]]) -> Optional[str]:
 # An issue type's iconUrl points into the authenticated Jira API, so the browser can't load it; all the client gets is
 # the avatar id out of it, which it loads through /api/jira/issuetype-icons/{id} below. Jira writes that URL two ways:
 # .../universal_avatar/view/type/issuetype/avatar/10315?size=medium, or (older types) ...?avatarId=10315&avatarType=...
+# A few built-in types (Epic) have no avatar: their iconUrl is a static file on the site itself,
+# https://<site>.atlassian.net/images/icons/issuetypes/epic.svg, and their id is that file's name ("epic").
 _ICON_ID_PATTERN = re.compile(r"/avatar/(\d+)|[?&]avatarId=(\d+)")
+_STATIC_ICON_PATTERN = re.compile(r"^https://[a-z0-9-]+\.atlassian\.net/images/icons/issuetypes/([a-z0-9-]+)\.svg(?:\?.*)?$")
 
 
 def _issue_type_icon_id(issue_type: Optional[dict[str, Any]]) -> Optional[str]:
-    match = _ICON_ID_PATTERN.search((issue_type or {}).get("iconUrl") or "")
+    icon_url = (issue_type or {}).get("iconUrl") or ""
+    if match := _STATIC_ICON_PATTERN.match(icon_url):
+        return match.group(1)
+    match = _ICON_ID_PATTERN.search(icon_url)
     return (match.group(1) or match.group(2)) if match else None
 
 
@@ -261,19 +267,37 @@ async def get_statuses() -> list[dict[str, Any]]:
 # Only the icons of issue types this space actually uses are ever fetched - otherwise this would be an open door to
 # every avatar the token can see.
 #
-async def _project_icon_ids(client: httpx.AsyncClient) -> set[str]:
-    cached = _cached("icon-ids")
+# Maps each icon id the space's issue types use to that type's iconUrl.
+async def _project_icons(client: httpx.AsyncClient) -> dict[str, str]:
+    cached = _cached("icons")
     if cached is not None:
         return cached
     project = await _get(client, f"/project/{JIRA_PROJECT_KEY}")
-    icon_ids = {icon_id for issue_type in project.get("issueTypes", []) if (icon_id := _issue_type_icon_id(issue_type))}
-    return _store("icon-ids", icon_ids)
+    icons = {icon_id: issue_type["iconUrl"] for issue_type in project.get("issueTypes", [])
+             if (icon_id := _issue_type_icon_id(issue_type))}
+    return _store("icons", icons)
+
+
+async def _fetch_static_icon(icon_url: str) -> httpx.Response:
+    # Jira serves its built-in icons to anyone, so this goes without our credentials: they're only ever sent to the
+    # API at JIRA_BASE_URL
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as anonymous:
+            response = await anonymous.get(icon_url, headers={"Accept": "image/svg+xml"})
+    except httpx.HTTPError as exc:
+        logging.warning(f"Jira icon {icon_url} failed: {exc}")
+        raise HTTPException(status_code=502, detail="Could not reach Jira")
+    if not response.is_success:
+        logging.warning(f"Jira icon {icon_url} answered {response.status_code}")
+        raise HTTPException(status_code=502, detail=f"Jira answered {response.status_code}")
+    return response
 
 
 @router.get("/issuetype-icons/{icon_id}")
 async def get_issue_type_icon(icon_id: str) -> Response:
-    # digits only, so the id can't name a path outside ICONS_DIR
-    if not icon_id.isdigit():
+    # an avatar id (digits) or a built-in icon's name (lowercase letters, digits, dashes), so the id can't name a path
+    # outside ICONS_DIR
+    if not re.fullmatch(r"[a-z0-9-]+", icon_id):
         raise HTTPException(status_code=404, detail="Icon not found")
 
     for extension in ICON_EXTENSIONS.values():
@@ -282,14 +306,18 @@ async def get_issue_type_icon(icon_id: str) -> Response:
             return FileResponse(saved, headers=ICON_HEADERS)
 
     async with _client() as client:
-        if icon_id not in await _project_icon_ids(client):
+        icon_url = (await _project_icons(client)).get(icon_id)
+        if icon_url is None:
             raise HTTPException(status_code=404, detail="Icon not found")
-        response = await _request(
-            client,
-            f"/universal_avatar/view/type/issuetype/avatar/{icon_id}",
-            {"size": "medium"},
-            {"Accept": "image/svg+xml,image/png"},
-        )
+        if icon_id.isdigit():
+            response = await _request(
+                client,
+                f"/universal_avatar/view/type/issuetype/avatar/{icon_id}",
+                {"size": "medium"},
+                {"Accept": "image/svg+xml,image/png"},
+            )
+        else:
+            response = await _fetch_static_icon(icon_url)
 
     # Jira says "image/svg+xml;charset=UTF-8"; anything that isn't an SVG or PNG isn't worth keeping
     media_type = response.headers.get("content-type", "").split(";")[0].strip()
