@@ -1,13 +1,23 @@
 # Runtime dependencies, pinned to what the project was developed against.
 # Regenerate transitive pins with `pip freeze` if you need a full lock.
-fastapi==0.128.8
+fastapi==0.166.0
+# fastapi only sets a floor on starlette; pinned so it can't drift back below the 1.3.1 security fixes
+starlette==1.10.0
 uvicorn[standard]==0.40.0
-pymongo[srv]==4.16.0
+# TODO on/after 2026-12-22 (when it clears pip's 7-day uploaded-prior-to cooldown): add `pyyaml==6.0.5`
+# here. It's transitive via uvicorn[standard] and 6.0.5 fixes CVE-2026-142207.
+# TODO after 2026-12-17 22:13 UTC (when it clears pip's 7-day uploaded-prior-to cooldown): bump to 4.20.3,
+# which fixes CVE-2026-149921 (GridFS delete_by_name/rename_by_name; this app doesn't use GridFS).
+pymongo==4.20.2
 nhl-api-py==3.1.1
+# CVE-2026-142228/142229 (unbounded decompression) are unfixed through 0.29.0; we only call NHL/Jira/logo hosts.
+# Bump once encode ships a fix (and check starlette[full]'s httpx<0.29 cap if that extra is ever added).
 httpx==0.28.1
-pydantic==2.12.5
+# 2.14.0+ fixes CVE-2026-133276/133421/133422/133424/133426/133428
+pydantic==2.14.4
 email-validator==2.3.0
 python-dotenv==1.2.2
 # pillow and resvg-py are used to rasterize + measure team logos for their chart line color (app/lib/chart_line_color.py)
-pillow==12.3.0
+# CVE-2026-137940 (ImageMath INT32_MIN / -1) has no fixed release yet; we don't use ImageMath. Bump when one ships.
+pillow==13.0.0
 resvg-py==0.5.0
