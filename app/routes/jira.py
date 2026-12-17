@@ -22,9 +22,14 @@ router = APIRouter(prefix="/api/jira", tags=["jira"])
 ############################
 # JIRA CONFIG
 #
-# A read-only proxy onto one Jira Cloud space. The token never leaves this server: the client only ever sees the
-# trimmed-down payloads below, and every Jira query is pinned to JIRA_PROJECT_KEY here rather than built from
-# anything the client sends, so a token that can see the whole Atlassian site still only exposes this one space.
+# A read-only proxy onto a short list of Jira Cloud spaces: NHL Stats' (NHL) and the SomedayTundra dashboard's (DSH),
+# both drawn by the @somedaytundra/jira package. The token never leaves this server: the client only ever sees the
+# trimmed-down payloads below, and every Jira query is pinned to a space from JIRA_PROJECT_KEYS here, never built
+# from anything else the client sends, so a token that can see the whole Atlassian site still only exposes these.
+#
+# Each space has its routes under /api/jira/{project}/... The original routes with no project in the path
+# (/api/jira/issues, ...) still serve JIRA_PROJECT_KEY's space: NHL Stats used them before the package, and the
+# dashboard's blog link dialog did too, so they stay until every deployed copy of both has moved on.
 #
 # JIRA_BASE_URL is either https://<site>.atlassian.net (classic API token) or
 # https://api.atlassian.com/ex/jira/<cloudId> (scoped API token - the recommended read:jira-work + read:jira-user one).
@@ -32,7 +37,12 @@ router = APIRouter(prefix="/api/jira", tags=["jira"])
 JIRA_BASE_URL = os.getenv("JIRA_BASE_URL", "").rstrip("/")
 JIRA_EMAIL = os.getenv("JIRA_EMAIL", "")
 JIRA_API_TOKEN = os.getenv("JIRA_API_TOKEN", "")
-JIRA_PROJECT_KEY = os.getenv("JIRA_PROJECT_KEY", "NHL")
+# the space the project-less routes serve; it's always allowed, whether or not JIRA_PROJECT_KEYS names it
+JIRA_PROJECT_KEY = os.getenv("JIRA_PROJECT_KEY", "NHL").strip().upper()
+JIRA_PROJECT_KEYS = frozenset(
+    {key.strip().upper() for key in os.getenv("JIRA_PROJECT_KEYS", "NHL,DSH").split(",") if key.strip()}
+    | {JIRA_PROJECT_KEY}
+)
 
 # the free plan's rate limits are low, and issues only change when someone edits them by hand, so a few minutes of
 # staleness is a fine trade for not hitting Jira on every page view
@@ -110,6 +120,15 @@ async def _request(client: httpx.AsyncClient, path: str, params: Optional[dict[s
 
 async def _get(client: httpx.AsyncClient, path: str, params: Optional[dict[str, Any]] = None) -> Any:
     return (await _request(client, path, params)).json()
+
+
+# The {project} path parameter, checked against the allowlist before anything reaches Jira. Any case is accepted,
+# but everything after this (cache keys, JQL, issue key checks) uses the upper-case key.
+def _allowed_project(project: str) -> str:
+    project = project.upper()
+    if project not in JIRA_PROJECT_KEYS:
+        raise HTTPException(status_code=404, detail="Jira space not found")
+    return project
 
 
 ############################
@@ -200,15 +219,14 @@ def _comment(comment: dict[str, Any]) -> dict[str, Any]:
 
 
 ############################
-# ROUTE:  "/api/jira/issues"
+# ROUTE:  "/api/jira/{project}/issues"
 #
 # Every issue in the space, most recently updated first, trimmed to what the list view shows. The client filters by
-# status itself - the whole space is a few hundred issues at most, and that keeps this one cache entry serving every
-# filter rather than one Jira round trip per status.
+# status itself - a space is a few hundred issues at most, and that keeps this one cache entry serving every filter
+# rather than one Jira round trip per status.
 #
-@router.get("/issues")
-async def get_issues() -> list[dict[str, Any]]:
-    cached = _cached("issues")
+async def _issues(project: str) -> list[dict[str, Any]]:
+    cached = _cached(f"issues:{project}")
     if cached is not None:
         return cached
 
@@ -217,7 +235,7 @@ async def get_issues() -> list[dict[str, Any]]:
     async with _client() as client:
         while True:
             params: dict[str, Any] = {
-                "jql": f'project = "{JIRA_PROJECT_KEY}" ORDER BY updated DESC',
+                "jql": f'project = "{project}" ORDER BY updated DESC',
                 "fields": _LIST_FIELDS,
                 "maxResults": 100,
             }
@@ -230,24 +248,23 @@ async def get_issues() -> list[dict[str, Any]]:
             if page.get("isLast", True) or not next_page_token:
                 break
 
-    return _store("issues", issues)
+    return _store(f"issues:{project}", issues)
 
 
 ############################
-# ROUTE:  "/api/jira/statuses"
+# ROUTE:  "/api/jira/{project}/statuses"
 #
 # Every status the space's workflows define, whether or not any issue is in it right now - the issue list alone can't
 # tell the client that "In Progress" exists while it's empty. Jira answers per issue type, so the same status shows up
 # once per type that uses it; this flattens that to one entry per status.
 #
-@router.get("/statuses")
-async def get_statuses() -> list[dict[str, Any]]:
-    cached = _cached("statuses")
+async def _statuses(project: str) -> list[dict[str, Any]]:
+    cached = _cached(f"statuses:{project}")
     if cached is not None:
         return cached
 
     async with _client() as client:
-        issue_types = await _get(client, f"/project/{JIRA_PROJECT_KEY}/statuses")
+        issue_types = await _get(client, f"/project/{project}/statuses")
 
     statuses: dict[str, dict[str, Any]] = {}
     for issue_type in issue_types:
@@ -256,26 +273,26 @@ async def get_statuses() -> list[dict[str, Any]]:
             if trimmed and trimmed["name"] not in statuses:
                 statuses[trimmed["name"]] = trimmed
 
-    return _store("statuses", list(statuses.values()))
+    return _store(f"statuses:{project}", list(statuses.values()))
 
 
 ############################
-# ROUTE:  "/api/jira/issuetype-icons/{icon_id}"
+# ROUTE:  "/api/jira/{project}/issuetype-icons/{icon_id}"
 #
 # One issue type's icon, handed back as the image itself. The first request for an id fetches it from Jira with our
 # credentials and saves it to ICONS_DIR; every request after that is served straight off disk without touching Jira.
-# Only the icons of issue types this space actually uses are ever fetched - otherwise this would be an open door to
-# every avatar the token can see.
+# Only the icons of issue types the named space actually uses are ever fetched - otherwise this would be an open door
+# to every avatar the token can see. Avatar ids are site-wide, so the spaces share ICONS_DIR.
 #
 # Maps each icon id the space's issue types use to that type's iconUrl.
-async def _project_icons(client: httpx.AsyncClient) -> dict[str, str]:
-    cached = _cached("icons")
+async def _project_icons(client: httpx.AsyncClient, project: str) -> dict[str, str]:
+    cached = _cached(f"icons:{project}")
     if cached is not None:
         return cached
-    project = await _get(client, f"/project/{JIRA_PROJECT_KEY}")
-    icons = {icon_id: issue_type["iconUrl"] for issue_type in project.get("issueTypes", [])
+    details = await _get(client, f"/project/{project}")
+    icons = {icon_id: issue_type["iconUrl"] for issue_type in details.get("issueTypes", [])
              if (icon_id := _issue_type_icon_id(issue_type))}
-    return _store("icons", icons)
+    return _store(f"icons:{project}", icons)
 
 
 async def _fetch_static_icon(icon_url: str) -> httpx.Response:
@@ -293,8 +310,7 @@ async def _fetch_static_icon(icon_url: str) -> httpx.Response:
     return response
 
 
-@router.get("/issuetype-icons/{icon_id}")
-async def get_issue_type_icon(icon_id: str) -> Response:
+async def _issue_type_icon(project: str, icon_id: str) -> Response:
     # an avatar id (digits) or a built-in icon's name (lowercase letters, digits, dashes), so the id can't name a path
     # outside ICONS_DIR
     if not re.fullmatch(r"[a-z0-9-]+", icon_id):
@@ -306,7 +322,7 @@ async def get_issue_type_icon(icon_id: str) -> Response:
             return FileResponse(saved, headers=ICON_HEADERS)
 
     async with _client() as client:
-        icon_url = (await _project_icons(client)).get(icon_id)
+        icon_url = (await _project_icons(client, project)).get(icon_id)
         if icon_url is None:
             raise HTTPException(status_code=404, detail="Icon not found")
         if icon_id.isdigit():
@@ -337,16 +353,15 @@ async def get_issue_type_icon(icon_id: str) -> Response:
 
 
 ############################
-# ROUTE:  "/api/jira/issues/{key}"
+# ROUTE:  "/api/jira/{project}/issues/{key}"
 #
 # One issue's full detail: fields, description and every comment, with the rich text already rendered to HTML by
-# Jira (the client sanitizes it before display). The key has to belong to JIRA_PROJECT_KEY, so this can't be used to
+# Jira (the client sanitizes it before display). The key has to belong to the named space, so this can't be used to
 # read issues from any other space the token can see.
 #
-@router.get("/issues/{key}")
-async def get_issue(key: str) -> dict[str, Any]:
+async def _issue(project: str, key: str) -> dict[str, Any]:
     key = key.upper()
-    if not re.fullmatch(rf"{re.escape(JIRA_PROJECT_KEY)}-\d+", key):
+    if not re.fullmatch(rf"{re.escape(project)}-\d+", key):
         raise HTTPException(status_code=404, detail="Issue not found")
 
     cached = _cached(f"issue:{key}")
@@ -357,7 +372,7 @@ async def get_issue(key: str) -> dict[str, Any]:
         issue = await _get(client, f"/issue/{key}", {"fields": _DETAIL_FIELDS, "expand": "renderedFields"})
 
         # an issue moved to another space keeps answering on its old key (Jira redirects), so check where it lives now
-        if not str(issue.get("key", "")).startswith(f"{JIRA_PROJECT_KEY}-"):
+        if not str(issue.get("key", "")).startswith(f"{project}-"):
             raise HTTPException(status_code=404, detail="Issue not found")
 
         comments: list[dict[str, Any]] = []
@@ -389,3 +404,52 @@ async def get_issue(key: str) -> dict[str, Any]:
         "comments": comments,
     }
     return _store(f"issue:{key}", detail)
+
+
+############################
+# THE ROUTES
+#
+# The project-less routes come first. Starlette tries routes in the order they're added, and a literal first segment
+# ("issues", "statuses") must win over {project}; none of them can be a space key anyway, since keys are upper case
+# and _allowed_project() would refuse "ISSUES" or "STATUSES".
+#
+# Project-less: JIRA_PROJECT_KEY's space (NHL), for the clients deployed before @somedaytundra/jira.
+@router.get("/issues")
+async def get_default_issues() -> list[dict[str, Any]]:
+    return await _issues(JIRA_PROJECT_KEY)
+
+
+@router.get("/statuses")
+async def get_default_statuses() -> list[dict[str, Any]]:
+    return await _statuses(JIRA_PROJECT_KEY)
+
+
+@router.get("/issuetype-icons/{icon_id}")
+async def get_default_issue_type_icon(icon_id: str) -> Response:
+    return await _issue_type_icon(JIRA_PROJECT_KEY, icon_id)
+
+
+@router.get("/issues/{key}")
+async def get_default_issue(key: str) -> dict[str, Any]:
+    return await _issue(JIRA_PROJECT_KEY, key)
+
+
+# Per space: any space in JIRA_PROJECT_KEYS.
+@router.get("/{project}/issues")
+async def get_issues(project: str) -> list[dict[str, Any]]:
+    return await _issues(_allowed_project(project))
+
+
+@router.get("/{project}/statuses")
+async def get_statuses(project: str) -> list[dict[str, Any]]:
+    return await _statuses(_allowed_project(project))
+
+
+@router.get("/{project}/issuetype-icons/{icon_id}")
+async def get_issue_type_icon(project: str, icon_id: str) -> Response:
+    return await _issue_type_icon(_allowed_project(project), icon_id)
+
+
+@router.get("/{project}/issues/{key}")
+async def get_issue(project: str, key: str) -> dict[str, Any]:
+    return await _issue(_allowed_project(project), key)

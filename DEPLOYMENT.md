@@ -32,11 +32,12 @@ well under M0's 512 MB.
 | Var | Where it's set | Purpose |
 |---|---|---|
 | `MONGO_URI` | Fly secret; GitHub secret (farm job) | Atlas `mongodb+srv://` URI. The DB name is always `nhl_stats`, regardless of the URI path. |
-| `CORS_ALLOW_ORIGINS` | Fly secret | `https://nhl.somedaytundra.com,https://www.somedaytundra.com`: the NHL Stats client, plus the SomedayTundra dashboard, whose blog link dialog reads `/api/jira/issues`. Comma-separate any others. |
+| `CORS_ALLOW_ORIGINS` | Fly secret | `https://nhl.somedaytundra.com,https://www.somedaytundra.com`: the NHL Stats client, plus the SomedayTundra dashboard, whose Jira page and blog link dialog read `/api/jira/DSH/...` and `/api/jira/NHL/issues`. Comma-separate any others. The dashboard's Vercel previews aren't covered by `CORS_ALLOW_ORIGIN_REGEX`, so their Jira page can't load. |
 | `CORS_ALLOW_ORIGIN_REGEX` | Fly secret | Lets the client's Vercel previews call the API: `^https://nhl-stats-client-react-[a-z0-9-]+-<vercel-team-slug>\.vercel\.app$` |
 | `ENABLE_ONDEMAND_FARMING` | `fly.toml` `[env]` | `false` — the farm job keeps the DB current instead. |
-| `JIRA_BASE_URL` / `JIRA_EMAIL` / `JIRA_API_TOKEN` | Fly secrets | Read-only proxy behind `/api/jira` for the client's `/jira` page. Use a scoped token (`read:jira-work`, `read:jira-user`) with `https://api.atlassian.com/ex/jira/<cloudId>`. Unset → those routes answer 503. |
-| `JIRA_PROJECT_KEY` | `fly.toml` `[env]` (optional) | The one space the proxy exposes; defaults to `NHL`. |
+| `JIRA_BASE_URL` / `JIRA_EMAIL` / `JIRA_API_TOKEN` | Fly secrets | Read-only proxy behind `/api/jira` for the Jira pages of NHL Stats and the SomedayTundra dashboard (both drawn by `@somedaytundra/jira`). Use a scoped token (`read:jira-work`, `read:jira-user`) with `https://api.atlassian.com/ex/jira/<cloudId>`; it must be able to read every space in `JIRA_PROJECT_KEYS`. Unset → those routes answer 503. |
+| `JIRA_PROJECT_KEYS` | `fly.toml` `[env]` (optional) | The spaces served as `/api/jira/{project}/issues`, `/statuses`, `/issues/{key}` and `/issuetype-icons/{id}`; defaults to `NHL,DSH`. Any other space answers 404. |
+| `JIRA_PROJECT_KEY` | `fly.toml` `[env]` (optional) | The space the older project-less routes (`/api/jira/issues`, ...) serve; defaults to `NHL`. They're kept until every deployed copy of NHL Stats and the dashboard uses the per-space routes, then can go. |
 | `HOST` / `PORT` | local only | Used by `python main.py`; the container's CMD pins 8000. |
 
 ## First-time setup (in order)

@@ -24,7 +24,7 @@ app = FastAPI()
 
 # Allowed browser origins for cross-origin requests. Production sets CORS_ALLOW_ORIGINS to a
 # comma-separated list ("https://nhl.somedaytundra.com" plus "https://www.somedaytundra.com", the
-# SomedayTundra dashboard, whose blog link dialog lists Jira issues); with it unset we fall back to
+# SomedayTundra dashboard, whose Jira page and blog link dialog read /api/jira); with it unset we fall back to
 # the local dev origins (5180 is the dashboard's dev server). allow_credentials=True rules out a "*" wildcard.
 _default_origins = "http://localhost,http://localhost:5173,http://localhost:5180"
 origins = [o.strip() for o in os.getenv("CORS_ALLOW_ORIGINS", _default_origins).split(",") if o.strip()]
