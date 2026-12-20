@@ -69,12 +69,6 @@ class TeamStanding(CamelModel):
     l10_goals_against: Optional[int] = None
     l10_goal_diff: Optional[int] = None
 
-class UserData(CamelModel):
-    # _id: int
-    user: str
-    start_date: str
-    end_date: str
-
 class SeasonInfo(CamelModel):
     # _id: int  (the seasonId, e.g. 19421943)
     season_id: int

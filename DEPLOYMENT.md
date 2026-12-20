@@ -182,4 +182,3 @@ and keep the archive somewhere off your machine.
 
 - Client JS is one ~1.1 MB bundle; `build.rollupOptions.output.manualChunks` would speed first load.
 - Routes call synchronous `pymongo` inside `async def` — fine at hobby traffic with one worker.
-- `/api/nhl_standings` rewrites the single `user_data` doc on every call — harmless for one user.
