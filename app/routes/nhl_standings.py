@@ -119,12 +119,6 @@ async def _ensure_season_cached(season_id: int) -> None:
 async def get_nhl_standings(start_date: str = get_yesterday(), end_date: str = get_yesterday(), teams: Optional[str] = None, season_id: Optional[int] = None):
     """Retrieve all team standings data from the start date to the end date, inclusive"""
     db_nhl_stats = mongo.client[mongo.DB_NAME_NHL_STATS]
-    collection_user_data = db_nhl_stats[mongo.COLLECTION_USER_DATA]
-
-    # store the start_date and end_date, so the user's client can always reset whatever date controls
-    # it uses in its UI to the last start and end date that were used (on app refresh, for example)
-    collection_user_data.delete_one({"user": "default"})
-    collection_user_data.insert_one({"user": "default", "start_date": start_date, "end_date": end_date})
 
     # fetch the data the user wanted, team standings info from start_date => end_date
     collection_team_standings = db_nhl_stats[mongo.COLLECTION_TEAM_STANDINGS]

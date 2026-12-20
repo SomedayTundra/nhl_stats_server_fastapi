@@ -24,8 +24,6 @@ COLLECTION_FARM_RUNS = "farm_runs"
 # /api/farm_runs so its description stays in step
 FARM_RUNS_TO_KEEP = 50
 
-COLLECTION_USER_DATA = "user_data"
-
 
 # fail fast instead of hanging ~30s on the default server-selection timeout when the URI is wrong
 print(f'MONGO_URI = {URI_DISPLAY}')
